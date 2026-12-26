@@ -836,6 +836,11 @@ function setStage(){
   rig.rotation.y = -yaw;
   rig.position.set(-p.x, FLOOR-p.y, -p.z);
 }
+const ring = add(new THREE.RingGeometry(3.8,4.5,64),
+  new THREE.MeshBasicMaterial({color:0xffd23f, side:THREE.DoubleSide, depthTest:false}), 0,FLOOR+.1,0);
+ring.rotation.x = -Math.PI/2;
+ring.renderOrder = 10;
+ring.visible = false;
 let placeBtn = null, found = false;
 function onFrame(){
   const frame = renderer.xr.getFrame(), ref = renderer.xr.getReferenceSpace();
@@ -912,6 +917,7 @@ async function startXR(){
   placeBtn.onclick = () => {
     if(!found) return;
     placing = false; needAnchor = true;
+	ring.visible = box.visible = false;
     placeBtn.remove();
     btn.style.display = '';
   };
@@ -919,6 +925,9 @@ async function startXR(){
   rig.add(camera); camera.near = .01;
   scene.traverse(o => { if(o.isPoints) o.material.size *= K; });
   xr = placing = true; scene.visible = false;
+  el.style.visibility = '';          // возвращаем 3D-слой
+  overlay.style.zIndex = 2;          // чтобы кнопки нажимались
+  ring.visible = box.visible = true; // метка и коробка с фуглером
   renderer.xr.enabled = true;
   renderer.xr.setReferenceSpaceType('local');
   await renderer.xr.setSession(session);
