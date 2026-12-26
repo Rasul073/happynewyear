@@ -777,91 +777,87 @@ renderer.setAnimationLoop(() => {
   }
   renderer.render(scene, camera);
 });
-// ===================== AR =====================
-{
-const realAR = await navigator.xr?.isSessionSupported('immersive-ar').catch(() => false);
-const K = .08;               // размер в настоящем AR: метров в одной единице сцены
+
+// ===================== ТОЛЬКО AR =====================
+const xrReady = await navigator.xr?.isSessionSupported('immersive-ar').catch(() => false);
+const K = .08;                       // размер: метров в одной единице сцены
 const UP = V(0,1,0);
-renderer.xr.enabled = true;
-// нарисованное окружение, которое в AR прячется
-const decor = scene.children.filter(o => !o.isLight && o !== box && o !== confetti);
-const oldGifts = decor.filter(o => o.isGroup && o.children[3]?.geometry?.type === 'TorusGeometry');
-let wasVisible = [];
-const rig = new THREE.Group(); scene.add(rig);
-const shade = add(new THREE.PlaneGeometry(40,40), new THREE.ShadowMaterial({opacity:.35}), 0,FLOOR,0);
-const ring = add(new THREE.RingGeometry(2.4,2.9,48), new THREE.MeshBasicMaterial({color:0xffd23f}), 0,FLOOR+.05,0);
-shade.rotation.x = ring.rotation.x = -Math.PI/2;
-shade.receiveShadow = true; shade.visible = ring.visible = false;
-const video = document.createElement('video');
-video.muted = true; video.playsInline = true; video.autoplay = true;
-video.style.cssText = 'position:fixed;inset:0;width:100%;height:100%;object-fit:cover;z-index:-1;display:none';
-document.body.appendChild(video);
-const overlay = document.createElement('div');
-overlay.style.cssText = 'position:fixed;inset:0;touch-action:none;display:none;user-select:none;-webkit-user-select:none';
-document.body.appendChild(overlay);
-const makeButton = (text, css) => {
+
+// убираем синий фон, чтобы была видна камера
+const style = document.createElement('style');
+style.textContent = `
+  html,body{background:transparent!important}
+  canvas{position:fixed;inset:0;z-index:1}
+  h1,#msg,#btn{z-index:2}
+  .ar{position:fixed;left:50%;bottom:40px;transform:translateX(-50%);z-index:3;white-space:nowrap;
+    border:2px solid #ffe08a;border-radius:40px;padding:17px 30px;font-size:19px;font-weight:800;
+    color:#fff;background:linear-gradient(#ff4d5e,#8e0a24)}`;
+document.head.appendChild(style);
+renderer.setClearAlpha(0);
+
+// стены, пол, окно и гирлянда на стене закрывали бы комнату
+scene.children.filter(o => o.material?.map === wallTex).forEach(o => o.visible = false);
+scene.children.filter(o => o.geometry?.type === 'TubeGeometry').forEach(o => o.visible = false);
+bulbs.filter(b => b.parent === scene).forEach(b => b.visible = false);
+floor.visible = win.visible = false;
+
+// расстановка окружения
+removeEventListener('resize', place);
+tree.position.set(5.2, FLOOR, -4);
+fire.position.set(-5.4, FLOOR, -7.2);
+fire.scale.setScalar(.95);
+
+const shade = add(new THREE.PlaneGeometry(50,50), new THREE.ShadowMaterial({opacity:.35}), 0,FLOOR-.07,0);
+shade.rotation.x = -Math.PI/2; shade.receiveShadow = true;
+
+function makeButton(text){
   const b = document.createElement('button');
-  b.textContent = text;
-  b.style.cssText = 'position:fixed;border:2px solid #ffe08a;border-radius:30px;background:#000b;' +
-    'color:#fff;font-size:18px;font-weight:800;padding:16px 20px;white-space:nowrap;' + css;
+  b.className = 'ar'; b.textContent = text;
   document.body.appendChild(b);
   return b;
-};
-const arBtn = makeButton('📷 AR', 'left:14px;bottom:110px');
-const placeBtn = makeButton('', 'left:50%;bottom:30px;transform:translateX(-50%)');
-placeBtn.hidden = true;
-
-let on = false, simple = false, stream = null;
-let placing = false, session = null, source = null, hit = null;
-let anchor = null, carry = null, needAnchor = false, watcher = null;
-const spot = V(); let yaw = 0;
-
-function hideRoom(){
-  wasVisible = decor.map(o => o.visible);
-  decor.forEach(o => o.visible = false);
-  shade.visible = true;
 }
-function showRoom(){
-  decor.forEach((o,i) => o.visible = wasVisible[i]);
-  const r = document.getElementById('reset');
-  if(r && !r.hidden) oldGifts.forEach(o => o.visible = false);
-  shade.visible = ring.visible = false;
+const startBtn = makeButton('📷 Открыть камеру');
+btn.style.display = 'none';
+el.style.visibility = 'hidden';
+function begin(){
+  startBtn.remove();
+  btn.style.display = '';
 }
-const resetToys = () => {
-  const r = document.getElementById('reset');
-  if(r && !r.hidden) r.click();
-};
 
-// ----- настоящий AR: пол и привязка -----
+let xr = false, simple = false, placing = false, source = null;
+let anchor = null, carry = null, needAnchor = false, yaw = 0;
+const spot = V();
+
+// ----- AR с привязкой к полу -----
+const rig = new THREE.Group(); scene.add(rig);
 function setStage(){
   const p = spot.clone().applyAxisAngle(UP, -yaw).divideScalar(K);
   rig.scale.setScalar(1/K);
   rig.rotation.y = -yaw;
   rig.position.set(-p.x, FLOOR-p.y, -p.z);
 }
-function forgetAnchor(){ anchor?.delete(); anchor = null; }
+let placeBtn = null, found = false;
 function onFrame(){
   const frame = renderer.xr.getFrame(), ref = renderer.xr.getReferenceSpace();
   const viewer = frame?.getViewerPose(ref);
   if(!viewer) return;
   const head = V().copy(viewer.transform.position);
-  const right = V(1,0,0).applyQuaternion(new THREE.Quaternion().copy(viewer.transform.orientation));
-  const headYaw = Math.atan2(-right.z, right.x);
+  const side = V(1,0,0).applyQuaternion(new THREE.Quaternion().copy(viewer.transform.orientation));
+  const headYaw = Math.atan2(-side.z, side.x);
+
   if(placing){
-    const result = source && frame.getHitTestResults(source)[0];
-    const pose = result?.getPose(ref);
-    hit = pose ? result : null;
+    const pose = source && frame.getHitTestResults(source)[0]?.getPose(ref);
+    found = !!pose;
     if(pose){
       spot.copy(pose.transform.position);
       yaw = Math.atan2(head.x-spot.x, head.z-spot.z);
     }
-    ring.visible = !!pose;
-    placeBtn.disabled = !pose;
-    placeBtn.textContent = pose ? '📍 Поставить здесь' : 'Медленно води камерой по полу…';
+    scene.visible = found;
+    placeBtn.textContent = found ? '📍 Поставить здесь' : 'Води камерой по полу…';
   } else if(grab && state === 'play'){
-    // фуглера держат: сценка идёт за камерой
+    // фуглера держат: всё идёт за камерой
     if(!carry){
-      forgetAnchor();
+      anchor?.delete(); anchor = null;
       carry = {offset:spot.clone().sub(head).applyAxisAngle(UP, -headYaw), turn:yaw-headYaw, y:spot.y};
     }
     spot.copy(carry.offset).applyAxisAngle(UP, headYaw).add(head);
@@ -872,7 +868,7 @@ function onFrame(){
     if(needAnchor){
       needAnchor = false;
       frame.createAnchor?.(new XRRigidTransform({x:spot.x, y:spot.y, z:spot.z}), ref)
-        .then(a => { forgetAnchor(); anchor = a; }).catch(() => {});
+        .then(a => anchor = a).catch(() => {});
     }
     if(anchor && frame.trackedAnchors?.has(anchor)){
       const pose = frame.getPose(anchor.anchorSpace, ref);
@@ -881,32 +877,16 @@ function onFrame(){
   }
   setStage();
 }
+
 const flatBounds = bounds, flatPointer = pointer;
-bounds = () => on && !simple ? {left:-6.5, right:6.5, top:FLOOR+15, floor:FLOOR} : flatBounds();
-pointer = e => {
-  if(!on || simple) return flatPointer(e);
-  ndc.set(e.clientX/innerWidth*2-1, -e.clientY/innerHeight*2+1);
-  ray.setFromCamera(ndc, camera);
-  plane.constant = -body.z;
-  return ray.ray.intersectPlane(plane, V()) || V(body.x, body.y, body.z);
-};
-for(const type of ['pointerdown','pointermove','pointerup','pointercancel'])
-  overlay.addEventListener(type, e => {
-    if(e.target !== overlay || placing) return;
-    el.dispatchEvent(new PointerEvent(type,
-      {clientX:e.clientX, clientY:e.clientY, pointerId:e.pointerId, bubbles:true}));
-  });
-const scalePoints = k => scene.traverse(o => { if(o.isPoints) o.material.size *= k; });
-const ui = () => [document.querySelector('h1'), msg, btn, document.getElementById('reset'), arBtn, placeBtn]
-  .filter(Boolean);
-placeBtn.onclick = () => {
-  if(!hit) return;
-  needAnchor = true;
-  placing = false; placeBtn.hidden = true; ring.visible = false;
-  btn.style.display = '';
-  resetToys();
-};
+bounds = () => xr ? {left:-6.5, right:6.5, top:FLOOR+15, floor:FLOOR} : flatBounds();
+pointer = e => flatPointer(e) || V(body.x, body.y, body.z);
+
 async function startXR(){
+  const overlay = document.createElement('div');
+  overlay.style.cssText = 'position:fixed;inset:0;touch-action:none;user-select:none;-webkit-user-select:none';
+  document.body.appendChild(overlay);
+  let session;
   try{
     session = await navigator.xr.requestSession('immersive-ar', {
       requiredFeatures:['hit-test'],
@@ -914,309 +894,92 @@ async function startXR(){
       domOverlay:{root:overlay}
     });
   }catch(err){
+    overlay.remove();
     alert('Не удалось запустить AR: ' + err.message);
     return;
   }
-  ui().forEach(node => overlay.appendChild(node));
-  overlay.style.display = 'block';
-  watcher = new MutationObserver(() => {
-    const r = document.querySelector('body > #reset');
-    if(r) overlay.appendChild(r);
-  });
-  watcher.observe(document.body, {childList:true});
-  hideRoom();
-  rig.add(camera); camera.near = .01;
-  scalePoints(K);
+  overlay.append(document.querySelector('h1'), msg, btn);
+  for(const type of ['pointerdown','pointermove','pointerup','pointercancel'])
+    overlay.addEventListener(type, e => {
+      if(e.target !== overlay || placing) return;
+      el.dispatchEvent(new PointerEvent(type,
+        {clientX:e.clientX, clientY:e.clientY, pointerId:e.pointerId, bubbles:true}));
+    });
   el.setPointerCapture = () => {};
-  on = true; placing = true; hit = null;
-  placeBtn.hidden = false; btn.style.display = 'none';
-  arBtn.textContent = '✖ Выйти';
-  session.addEventListener('end', stopXR);
+  startBtn.remove();
+  placeBtn = makeButton('Води камерой по полу…');
+  overlay.appendChild(placeBtn);
+  placeBtn.onclick = () => {
+    if(!found) return;
+    placing = false; needAnchor = true;
+    placeBtn.remove();
+    btn.style.display = '';
+  };
+  session.addEventListener('end', () => location.reload());
+  rig.add(camera); camera.near = .01;
+  scene.traverse(o => { if(o.isPoints) o.material.size *= K; });
+  xr = placing = true; scene.visible = false;
+  renderer.xr.enabled = true;
   renderer.xr.setReferenceSpaceType('local');
   await renderer.xr.setSession(session);
   const viewerSpace = await session.requestReferenceSpace('viewer');
   source = await session.requestHitTestSource({space:viewerSpace});
 }
-function stopXR(){
-  on = placing = false; session = source = hit = carry = anchor = null; needAnchor = false;
-  grab = null;
-  watcher.disconnect();
-  ui().forEach(node => document.body.appendChild(node));
-  overlay.style.display = 'none';
-  showRoom();
-  rig.remove(camera);
-  camera.scale.set(1,1,1); camera.quaternion.identity();
-  camera.near = .1; camera.fov = 35;
-  scalePoints(1/K);
-  delete el.setPointerCapture;
-  placeBtn.hidden = true; btn.style.display = '';
-  arBtn.textContent = '📷 AR';
-  setTimeout(() => { resize(); place(); resetToys(); }, 300);
-}
 
-// ----- упрощённый AR: камера и гироскоп -----
+// ----- AR для телефонов без WebXR: камера и гироскоп -----
 let base = null;
 const q = new THREE.Quaternion(), rel = new THREE.Quaternion(), turn = new THREE.Quaternion();
 const fix = new THREE.Quaternion(-Math.SQRT1_2, 0, 0, Math.SQRT1_2);
 const euler = new THREE.Euler();
 addEventListener('deviceorientation', e => {
-  if(!on || !simple || e.alpha === null) return;
+  if(!simple || e.alpha === null) return;
   const d = THREE.MathUtils.degToRad;
   const angle = screen.orientation?.angle ?? window.orientation ?? 0;
   q.setFromEuler(euler.set(d(e.beta), d(e.alpha), -d(e.gamma), 'YXZ'))
    .multiply(fix)
    .multiply(turn.setFromAxisAngle(V(0,0,1), -d(angle)));
   if(!base) base = q.clone().invert();
-  rel.copy(base).multiply(q);
+  if(grab) base.copy(rel).multiply(q.clone().invert());   // держим фуглера: он идёт за камерой
+  else rel.copy(base).multiply(q);
 });
-addEventListener('orientationchange', () => base = null);
 async function startSimple(){
   window.DeviceOrientationEvent?.requestPermission?.().catch(() => {});
+  let stream;
   try{
     stream = await navigator.mediaDevices.getUserMedia({
       video:{facingMode:{ideal:'environment'}}, audio:false
     });
   }catch(err){
-    alert('Не получилось включить камеру. Откройте страницу по https и разрешите доступ.');
+    alert('Камера не включилась (' + err.name + '). Откройте ссылку по https в Safari и разрешите камеру.');
     return;
   }
+  const video = document.createElement('video');
+  video.setAttribute('playsinline', '');
+  video.muted = true; video.autoplay = true;
+  video.style.cssText = 'position:fixed;inset:0;width:100%;height:100%;object-fit:cover;z-index:0';
   video.srcObject = stream;
-  video.style.display = 'block';
+  document.body.prepend(video);
   await video.play().catch(() => {});
-  document.documentElement.style.background = '#000';
-  document.body.style.background = 'none';
-  hideRoom();
-  base = null; rel.identity(); on = true; simple = true;
-  arBtn.textContent = '✖ AR';
-}
-function stopSimple(){
-  on = simple = false;
-  stream.getTracks().forEach(t => t.stop());
-  video.style.display = 'none';
-  document.documentElement.style.background = '';
-  document.body.style.background = '';
-  showRoom();
-  arBtn.textContent = '📷 AR';
+  simple = true;
+  el.style.visibility = '';
+  begin();
 }
 
 const render0 = renderer.render.bind(renderer);
 renderer.render = (s,c) => {
-  if(on && !simple) onFrame();
-  if(!(on && simple)){ render0(s,c); return; }
+  if(xr) onFrame();
+  if(!simple){ render0(s,c); return; }
   const saved = c.quaternion.clone();
   c.quaternion.multiply(new THREE.Quaternion().slerp(rel, .55));
   render0(s,c);
   c.quaternion.copy(saved);
 };
-arBtn.onclick = async () => {
-  arBtn.disabled = true;
-  if(session) await session.end();
-  else if(simple) stopSimple();
-  else if(realAR) await startXR();
-  else await startSimple();
-  arBtn.disabled = false;
+startBtn.onclick = async () => {
+  startBtn.disabled = true;
+  if(xrReady) await startXR(); else await startSimple();
+  startBtn.disabled = false;
 };
-}
-// ===================== ИГРУШКИ И КРАСИВЫЕ КНОПКИ =====================
-{
-const CANNON = await import('https://unpkg.com/cannon-es@0.20.0/dist/cannon-es.js');
-const css = document.createElement('style');
-css.textContent = `
-  #btn,#reset{border:2px solid #ffe08a;color:#fff;font-weight:800;cursor:pointer;
-    background:linear-gradient(180deg,#ff5a6b,#d4143a 55%,#8e0a24);
-    box-shadow:0 6px 0 #5c0516,0 10px 26px #0009,0 0 22px #ffcf4d88,inset 0 2px 6px #fff6;
-    text-shadow:0 2px 3px #0008;-webkit-tap-highlight-color:transparent}
-  #btn{overflow:hidden;padding:17px 40px;animation:pulse 1.8s ease-in-out infinite}
-  #btn::after{content:"";position:absolute;top:0;bottom:0;width:40px;left:-60px;
-    background:#fff6;transform:skewX(-20deg);animation:shine 2.8s infinite}
-  #btn:active,#reset:active{scale:.93;filter:brightness(1.15)}
-  #reset{position:fixed;right:14px;bottom:110px;width:58px;height:58px;border-radius:50%;font-size:26px}
-  #msg{border:2px solid #f2c14e;background:#fffaf0f2;color:#4a1520;font-weight:600;
-    box-shadow:0 8px 28px #0007,0 0 18px #ffcf4d66}
-  @keyframes pulse{50%{scale:1.05}}
-  @keyframes shine{60%,100%{left:120%}}`;
-document.head.appendChild(css);
-const reset = document.createElement('button');
-reset.id = 'reset'; reset.textContent = '🎁'; reset.title = 'Расставить заново';
-reset.hidden = true; document.body.appendChild(reset);
-// ----- звуки -----
-let ac = null, lastSound = 0;
-addEventListener('pointerdown', () => { ac ||= new AudioContext(); ac.resume(); });
-function sound(freq, vol, len=.15, type='triangle'){
-  if(!ac || !audio.paused || performance.now()-lastSound < 70) return;
-  lastSound = performance.now();
-  const o = ac.createOscillator(), g = ac.createGain();
-  o.type = type; o.frequency.value = freq;
-  g.gain.setValueAtTime(vol, ac.currentTime);
-  g.gain.exponentialRampToValueAtTime(.001, ac.currentTime+len);
-  o.connect(g).connect(ac.destination); o.start(); o.stop(ac.currentTime+len);
-}
-// ----- искры -----
-const N = 180, sp = new Float32Array(N*3).fill(-99), sv = [...Array(N)].map(() => V());
-const sGeo = new THREE.BufferGeometry();
-sGeo.setAttribute('position', new THREE.BufferAttribute(sp,3));
-const sparks = new THREE.Points(sGeo, new THREE.PointsMaterial({size:.2, color:0xffe58a}));
-sparks.frustumCulled = false; scene.add(sparks);
-let next = 0;
-function burst(x,y,z,count=20){
-  for(let i=0;i<count;i++){
-    const k = next++ % N;
-    sp.set([x,y,z], k*3); sv[k].set(rand(-6,6), rand(1,9), rand(-1,1));
-  }
-}
-// ----- физический мир -----
-const world = new CANNON.World({gravity:new CANNON.Vec3(0,-30,0)});
-world.defaultContactMaterial.friction = .45;
-world.defaultContactMaterial.restitution = .25;
-function wall(rx,ry){
-  const b = new CANNON.Body({mass:0, shape:new CANNON.Plane()});
-  b.quaternion.setFromEuler(rx,ry,0); world.addBody(b); return b;
-}
-const ground = wall(-Math.PI/2,0), left = wall(0,Math.PI/2), right = wall(0,-Math.PI/2);
-let props = [], helpers = [], held = null, shake = 0, quake = 0, lastDrop = 0;
-function prop(mesh, shapes, mass, x, y, pitch){
-  const b = new CANNON.Body({mass, angularDamping:.2});
-  for(const [shape, oy=0] of shapes) b.addShape(shape, new CANNON.Vec3(0,oy,0));
-  b.position.set(x,y,body.z);
-  b.linearFactor.set(1,1,0); b.angularFactor.set(0,0,1);
-  b.addEventListener('collide', e => {
-    const v = Math.abs(e.contact.getImpactVelocityAlongNormal());
-    if(v > 4) sound(pitch*rand(.9,1.1), Math.min(.2, v*.012));
-  });
-  world.addBody(b); scene.add(mesh);
-  mesh.traverse(o => { if(o.isMesh) o.castShadow = o.receiveShadow = true; });
-  mesh.position.copy(b.position);
-  props.push({mesh, body:b});
-}
-function gift(x,y,s,color){
-  const g = new THREE.Group(), gold = std(0xf2c14e,{metalness:.4, roughness:.3});
-  add(new THREE.BoxGeometry(s,s,s), std(color,{roughness:.45}), 0,0,0, g);
-  add(new THREE.BoxGeometry(s*1.03,s*1.03,s*.16), gold, 0,0,0, g);
-  add(new THREE.BoxGeometry(s*.16,s*1.03,s*1.03), gold, 0,0,0, g);
-  for(const k of [-1,1])
-    add(new THREE.TorusGeometry(s*.15,s*.045,8,20), gold, k*s*.14,s*.58,0, g).rotation.z = k*.7;
-  prop(g, [[new CANNON.Box(new CANNON.Vec3(s/2,s/2,s/2))]], 1, x, y, 160);
-}
-function bauble(x,y){
-  const r = rand(.32,.45), color = lights[Math.floor(rand(0,4))];
-  const g = new THREE.Group();
-  add(new THREE.SphereGeometry(r,24,18), std(color,{metalness:.5, roughness:.15}), 0,0,0, g);
-  add(new THREE.CylinderGeometry(r*.25,r*.25,r*.3,12), std(0xf2c14e,{metalness:.6}), 0,r,0, g);
-  prop(g, [[new CANNON.Sphere(r)]], .3, x, y, 900);
-}
-function snowman(x,u){
-  const g = new THREE.Group(), snowMat = std(0xf4f8ff), coal = std(0x111111);
-  for(const [r,y] of [[.6,-.55],[.45,.35],[.32,1]])
-    add(new THREE.SphereGeometry(r*u,24,18), snowMat, 0,y*u,0, g);
-  for(const s of [-1,1]) add(new THREE.SphereGeometry(.05*u,8,8), coal, s*.11*u,1.08*u,.29*u, g);
-  add(new THREE.ConeGeometry(.07*u,.3*u,10), std(0xff7a1a), 0,.98*u,.42*u, g).rotation.x = Math.PI/2;
-  add(new THREE.CylinderGeometry(.22*u,.22*u,.35*u,16), coal, 0,1.4*u,0, g);
-  add(new THREE.TorusGeometry(.29*u,.08*u,10,24), std(0xd4172f), 0,.7*u,0, g).rotation.x = Math.PI/2;
-  prop(g, [[new CANNON.Sphere(.6*u), -.55*u], [new CANNON.Sphere(.45*u), .35*u],
-           [new CANNON.Sphere(.32*u), u],
-           [new CANNON.Box(new CANNON.Vec3(.45*u,.1*u,.45*u)), -1.05*u]],
-       1.5, x, FLOOR+1.2*u, 120);
-}
-function setup(){
-  for(const p of props){ world.removeBody(p.body); scene.remove(p.mesh); }
-  props = []; held = null;
-  const B = bounds(), s = THREE.MathUtils.clamp((B.right-B.left)*.12, .85, 1.3);
-  [0xd7263d, 0x1f7a46, 0x2f5fd0].forEach((c,i) =>
-    gift(B.left+s*.7, FLOOR + s/2 + i*s*1.02, s*(1-i*.08), c));
-  snowman(B.right-s*.75, s*.95);
-  if(B.right-B.left > 13){          // на широком экране подарков больше
-    [0x8e3fb5, 0xe0831f, 0xd7263d].forEach((c,i) =>
-      gift(B.right-s*3, FLOOR + s/2 + i*s*1.02, s, c));
-  }
-  for(let i=0;i<5;i++) bauble(rand(B.left+1, B.right-1), B.top - rand(0,1.5));
-}
-reset.onclick = () => { setup(); sound(660,.2,.3); };
-// ----- невидимое "тело" фуглера, которое толкает предметы -----
-function circles(){
-  return [[-1.05,1.4,1.5], [1.05,1.4,1.5], [0,1.8,1.6], [-.6,-1.1,1.3], [.6,-1.1,1.3],
-    ...limbs.map(l => { const e = limbEnd(l); return [e.x, e.y, l.r]; })]
-    .map(([x,y,r]) => ({...toWorld(x,y), r:r*body.s}));
-}
-// ----- подарки тоже можно хватать и бросать -----
-el.addEventListener('pointerdown', e => {
-  if(state !== 'play' || grab) return;
-  const point = pointer(e);
-  const hit = ray.intersectObjects(props.map(p => p.mesh), true)[0];
-  if(!hit) return;
-  const p = props.find(p => { let o = hit.object; while(o && o !== p.mesh) o = o.parent; return o; });
-  held = {p, target:point, dx:p.body.position.x-point.x, dy:p.body.position.y-point.y, id:e.pointerId};
-  el.setPointerCapture(e.pointerId);
-});
-el.addEventListener('pointermove', e => {
-  if(held && held.id === e.pointerId) held.target = pointer(e);
-});
-for(const type of ['pointerup','pointercancel']) el.addEventListener(type, () => held = null);
-// ----- обновление каждый кадр -----
-let started = false, before = performance.now(), oldV = {x:0, y:0};
-function update(){
-  const ms = performance.now(), dt = Math.min((ms-before)/1000, 1/30) || 1/60;
-  before = ms;
-  if(state !== 'play') return;
-  if(!started){
-    started = true; reset.hidden = false;
-    scene.children.filter(o => o.isGroup && o.children[3]?.geometry?.type === 'TorusGeometry')
-      .forEach(o => o.visible = false);
-    helpers = circles().map(c => {
-      const b = new CANNON.Body({type:CANNON.Body.KINEMATIC, shape:new CANNON.Sphere(c.r)});
-      b.position.set(c.x,c.y,body.z); world.addBody(b); return b;
-    });
-    setup();
-  }
-  const B = bounds();
-  ground.position.set(0,FLOOR,0); left.position.set(B.left,0,0); right.position.set(B.right,0,0);
-  for(const b of [ground,left,right]) b.aabbNeedsUpdate = true;
-  circles().forEach((c,i) => {
-    const b = helpers[i];
-    let vx = (c.x-b.position.x)/dt, vy = (c.y-b.position.y)/dt;
-    const k = Math.min(1, 30/(Math.hypot(vx,vy)||1));
-    b.velocity.set(vx*k, vy*k, 0);
-  });
-  if(held){
-    const b = held.p.body;
-    b.velocity.set((held.target.x+held.dx-b.position.x)*15, (held.target.y+held.dy-b.position.y)*15, 0);
-    b.angularVelocity.scale(.9, b.angularVelocity);
-  }
-  for(let i=0;i<4;i++) world.step(dt/4);
-  for(const p of props){
-    const b = p.body;
-    if(b.position.y < FLOOR-2){ b.position.set(0,B.top,body.z); b.velocity.set(0,0,0); }
-    p.mesh.position.copy(b.position); p.mesh.quaternion.copy(b.quaternion);
-  }
-  // удары фуглера: тряска, искры, шары с ёлки
-  const hitFloor = oldV.y < -9 && body.vy > oldV.y+7;
-  const hitWall = Math.abs(oldV.x) > 8 && Math.abs(body.vx-oldV.x) > 8;
-  if(hitFloor || hitWall){
-    quake = .35; sound(90,.3,.3,'sine');
-    burst(body.x, hitFloor ? FLOOR+.2 : body.y, body.z, 35);
-    if(hitWall && ms-lastDrop > 800){
-      lastDrop = ms; shake = 1;
-      bauble(rand(B.left+1,B.right-1), B.top); bauble(rand(B.left+1,B.right-1), B.top+1);
-      while(props.length > 18){ const p = props.shift(); world.removeBody(p.body); scene.remove(p.mesh); }
-    }
-  }
-  oldV = {x:body.vx, y:body.vy};
-  shake *= .96; tree.rotation.z = Math.sin(ms*.018)*shake*.09;
-  for(let i=0;i<N;i++){
-    sv[i].y -= 20*dt;
-    sp[i*3] += sv[i].x*dt; sp[i*3+1] += sv[i].y*dt; sp[i*3+2] += sv[i].z*dt;
-  }
-  sGeo.attributes.position.needsUpdate = true;
-}
-const draw = renderer.render.bind(renderer);
-renderer.render = (s,c) => {
-  update();
-  const x = c.position.x, y = c.position.y;
-  c.position.x += rand(-quake,quake); c.position.y += rand(-quake,quake);
-  quake *= .88;
-  draw(s,c);
-  c.position.x = x; c.position.y = y;
-};
-}
+
 </script>
 </body>
 </html>
