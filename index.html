@@ -800,7 +800,7 @@ scene.children.filter(o => o.material?.map === wallTex).forEach(o => o.visible =
 scene.children.filter(o => o.geometry?.type === 'TubeGeometry').forEach(o => o.visible = false);
 bulbs.filter(b => b.parent === scene).forEach(b => b.visible = false);
 floor.visible = win.visible = false;
-
+rug.visible = false;
 // расстановка окружения
 removeEventListener('resize', place);
 tree.position.set(5.2, FLOOR, -4);
@@ -859,17 +859,7 @@ function onFrame(){
     }
     scene.visible = found;
     placeBtn.textContent = found ? '📍 Поставить здесь' : 'Води камерой по полу…';
-  } else if(grab && state === 'play'){
-    // фуглера держат: всё идёт за камерой
-    if(!carry){
-      anchor?.delete(); anchor = null;
-      carry = {offset:spot.clone().sub(head).applyAxisAngle(UP, -headYaw), turn:yaw-headYaw, y:spot.y};
-    }
-    spot.copy(carry.offset).applyAxisAngle(UP, headYaw).add(head);
-    spot.y = carry.y;
-    yaw = headYaw + carry.turn;
-  } else {
-    if(carry){ carry = null; needAnchor = true; }
+    } else {
     if(needAnchor){
       needAnchor = false;
       frame.createAnchor?.(new XRRigidTransform({x:spot.x, y:spot.y, z:spot.z}), ref)
@@ -948,8 +938,7 @@ addEventListener('deviceorientation', e => {
    .multiply(fix)
    .multiply(turn.setFromAxisAngle(V(0,0,1), -d(angle)));
   if(!base) base = q.clone().invert();
-  if(grab) base.copy(rel).multiply(q.clone().invert());   // держим фуглера: он идёт за камерой
-  else rel.copy(base).multiply(q);
+  rel.copy(base).multiply(q);
 });
 async function startSimple(){
   window.DeviceOrientationEvent?.requestPermission?.().catch(() => {});
@@ -974,14 +963,40 @@ async function startSimple(){
   begin();
 }
 
+// ----- за камерой идёт только фуглер -----
+const pen = new THREE.Group(); scene.add(pen);
+let follow = null;
+
+pointer = e => {
+  flatPointer(e);
+  pen.updateMatrixWorld();
+  const local = ray.ray.clone().applyMatrix4(pen.matrixWorld.clone().invert());
+  return local.intersectPlane(plane, V()) || V(body.x, body.y, body.z);
+};
+
+function carryMonster(){
+  if(state !== 'play') return;
+  if(monster.parent !== pen) pen.add(monster);
+  if(!grab){ follow = null; return; }
+  const eye = camera.getWorldPosition(V());
+  const side = V(1,0,0).applyQuaternion(camera.getWorldQuaternion(new THREE.Quaternion()));
+  const heading = Math.atan2(-side.z, side.x);
+  if(!follow) follow = {
+    offset: pen.position.clone().sub(eye).applyAxisAngle(UP, -heading),
+    turn: pen.rotation.y - heading
+  };
+  const p = follow.offset.clone().applyAxisAngle(UP, heading).add(eye);
+  pen.position.set(p.x, 0, p.z);
+  pen.rotation.y = heading + follow.turn;
+}
+
 const render0 = renderer.render.bind(renderer);
+const homeView = camera.quaternion.clone();
 renderer.render = (s,c) => {
   if(xr) onFrame();
-  if(!simple){ render0(s,c); return; }
-  const saved = c.quaternion.clone();
-  c.quaternion.multiply(new THREE.Quaternion().slerp(rel, .55));
+  if(simple) c.quaternion.copy(homeView).multiply(new THREE.Quaternion().slerp(rel, .55));
+  carryMonster();
   render0(s,c);
-  c.quaternion.copy(saved);
 };
 startBtn.onclick = async () => {
   startBtn.disabled = true;
